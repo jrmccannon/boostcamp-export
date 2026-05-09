@@ -56,16 +56,8 @@ async fn main() -> Result<()> {
     // Insert workouts and build a mapping from local UUID -> canonical DB UUID
     let mut workout_id_map: HashMap<uuid::Uuid, uuid::Uuid> = HashMap::new();
     for w in &mapped.workouts {
-        insert_workout(&tx, w)
+        let canonical = insert_workout(&tx, w)
             .with_context(|| format!("insert workout {} failed", w.boostcamp_id))?;
-        // Fetch canonical id (existing or newly inserted)
-        let mut stmt = tx
-            .prepare("SELECT id FROM workouts WHERE boostcamp_id = ?1")
-            .context("prepare select workout id")?;
-        let id_str: String = stmt
-            .query_row([&w.boostcamp_id], |row| row.get(0))
-            .context("select workout id")?;
-        let canonical = uuid::Uuid::try_parse(&id_str).context("parse workout id uuid")?;
         workout_id_map.insert(w.id, canonical);
     }
 
@@ -75,16 +67,8 @@ async fn main() -> Result<()> {
         if let Some(&canonical) = workout_id_map.get(&e.workout_id) {
             e2.workout_id = canonical;
         }
-        insert_exercise(&tx, &e2)
+        let canonical = insert_exercise(&tx, &e2)
             .with_context(|| format!("insert exercise {} failed", e.boostcamp_id))?;
-        // Get canonical exercise id by (workout_id, boostcamp_id)
-        let mut stmt = tx
-            .prepare("SELECT id FROM exercises WHERE workout_id = ?1 AND ( ( ?2 IS NULL AND boostcamp_id IS NULL ) OR boostcamp_id = ?2 )")
-            .context("prepare select exercise id")?;
-        let id_str: String = stmt
-            .query_row([&e2.workout_id.to_string(), &e2.boostcamp_id], |row| row.get(0))
-            .context("select exercise id")?;
-        let canonical = uuid::Uuid::try_parse(&id_str).context("parse exercise id uuid")?;
         exercise_id_map.insert(e.id, canonical);
     }
 

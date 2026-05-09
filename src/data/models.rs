@@ -38,23 +38,59 @@ pub struct SetPerformed {
 // Schema creation (seeding) and inserts
 // Generic executor so we can pass either &Connection or &Transaction
 pub trait Exec {
-    fn exec<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize>;
+    fn execute<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize>;
+    fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> SqlResult<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> SqlResult<T>;
 }
 
 impl Exec for Connection {
-    fn exec<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> { self.execute(sql, params) }
+    fn execute<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> {
+        Connection::execute(self, sql, params)
+    }
+    fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> SqlResult<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> SqlResult<T>,
+    {
+        Connection::query_row(self, sql, params, f)
+    }
 }
 
 impl<'a> Exec for Transaction<'a> {
-    fn exec<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> { self.execute(sql, params) }
+    fn execute<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> {
+        Transaction::execute(self, sql, params)
+    }
+    fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> SqlResult<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> SqlResult<T>,
+    {
+        Transaction::query_row(self, sql, params, f)
+    }
 }
 
 impl Exec for &Connection {
-    fn exec<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> { (*self).execute(sql, params) }
+    fn execute<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> { (*self).execute(sql, params) }
+    fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> SqlResult<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> SqlResult<T>,
+    {
+        (*self).query_row(sql, params, f)
+    }
 }
 
 impl<'a> Exec for &Transaction<'a> {
-    fn exec<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> { (*self).execute(sql, params) }
+    fn execute<P: rusqlite::Params>(&self, sql: &str, params: P) -> SqlResult<usize> { (*self).execute(sql, params) }
+    fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> SqlResult<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> SqlResult<T>,
+    {
+        (*self).query_row(sql, params, f)
+    }
 }
 
 pub fn seed_db(conn: &Connection) -> SqlResult<()> {
@@ -144,15 +180,16 @@ pub fn seed_db(conn: &Connection) -> SqlResult<()> {
     Ok(())
 }
 
-pub fn insert_workout(conn: &impl Exec, w: &WorkoutPerformed) -> SqlResult<()> {
+pub fn insert_workout(conn: &impl Exec, w: &WorkoutPerformed) -> SqlResult<Uuid> {
     // Upsert by boostcamp_id, updating all mutable fields; preserve existing id
-    conn.exec(
+    conn.query_row(
         "INSERT INTO workouts (id, boostcamp_id, performed_on, program_day, title)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(boostcamp_id) DO UPDATE SET
             performed_on=excluded.performed_on,
             program_day=excluded.program_day,
-            title=excluded.title",
+            title=excluded.title
+         RETURNING id",
         params![
             w.id.to_string(),
             w.boostcamp_id,
@@ -160,22 +197,26 @@ pub fn insert_workout(conn: &impl Exec, w: &WorkoutPerformed) -> SqlResult<()> {
             w.program_day,
             w.title
         ],
-    )?;
-    Ok(())
+        |row| {
+            let s: String = row.get(0)?;
+            Uuid::try_parse(&s).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+        }
+    )
 }
 
-pub fn insert_exercise(conn: &impl Exec, e: &ExercisePerformed) -> SqlResult<()> {
+pub fn insert_exercise(conn: &impl Exec, e: &ExercisePerformed) -> SqlResult<Uuid> {
     let muscles_json = serde_json::to_string(&e.muscles).unwrap_or("[]".to_string());
     let muscles_map_json = serde_json::to_string(&e.muscles_map).unwrap_or("{}".to_string());
     // Upsert by (workout_id, boostcamp_id) to overwrite on reruns
-    conn.exec(
+    conn.query_row(
         "INSERT INTO exercises (id, workout_id, boostcamp_id, name, exercise_type, muscles_json, muscles_map_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(workout_id, boostcamp_id) DO UPDATE SET
             name=excluded.name,
             exercise_type=excluded.exercise_type,
             muscles_json=excluded.muscles_json,
-            muscles_map_json=excluded.muscles_map_json",
+            muscles_map_json=excluded.muscles_map_json
+         RETURNING id",
         params![
             e.id.to_string(),
             e.workout_id.to_string(),
@@ -185,12 +226,15 @@ pub fn insert_exercise(conn: &impl Exec, e: &ExercisePerformed) -> SqlResult<()>
             muscles_json,
             muscles_map_json
         ],
-    )?;
-    Ok(())
+        |row| {
+            let s: String = row.get(0)?;
+            Uuid::try_parse(&s).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+        }
+    )
 }
 
 pub fn insert_set(conn: &impl Exec, s: &SetPerformed) -> SqlResult<()> {
-    conn.exec(
+    conn.execute(
         "INSERT OR IGNORE INTO sets (id, exercise_id, weight, reps, rpe) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             s.id.to_string(),

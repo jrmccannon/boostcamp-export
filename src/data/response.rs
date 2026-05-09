@@ -43,29 +43,34 @@ impl Default for MusclesList { fn default() -> Self { MusclesList(Value::Null) }
 
 impl MusclesList {
     pub fn to_map(self) -> HashMap<String, f32> {
-        fn val_to_f32(v: &Value) -> Option<f32> {
-            match v {
-                Value::Number(n) => n.as_f64().map(|x| x as f32),
-                Value::String(s) => s.parse::<f32>().ok(),
-                _ => None,
-            }
-        }
-
         match self.0 {
-            Value::Object(map) => {
-                let mut out = HashMap::new();
-                for (k, v) in map {
-                    out.insert(k, val_to_f32(&v).unwrap_or(1.0));
-                }
-                out
-            }
+            Value::Object(map) => map
+                .into_iter()
+                .map(|(k, v)| {
+                    let val = match v {
+                        Value::Number(n) => n.as_f64().map(|x| x as f32),
+                        Value::String(s) => s.parse::<f32>().ok(),
+                        _ => None,
+                    };
+                    (k, val.unwrap_or(1.0))
+                })
+                .collect(),
             Value::Array(arr) => {
                 let mut out = HashMap::new();
                 for item in arr {
                     match item {
-                        Value::String(s) => { out.insert(s, 1.0); }
+                        Value::String(s) => {
+                            out.insert(s, 1.0);
+                        }
                         Value::Object(obj) => {
-                            for (k, v) in obj { out.insert(k, val_to_f32(&v).unwrap_or(1.0)); }
+                            for (k, v) in obj {
+                                let val = match v {
+                                    Value::Number(n) => n.as_f64().map(|x| x as f32),
+                                    Value::String(s) => s.parse::<f32>().ok(),
+                                    _ => None,
+                                };
+                                out.insert(k, val.unwrap_or(1.0));
+                            }
                         }
                         _ => {}
                     }
