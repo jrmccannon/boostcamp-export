@@ -8,4 +8,4 @@ boostcamp_history.json
 /.idea/dataSources.xml
 /.idea/modules.xml
 /.idea/vcs.xml
-.env*
+.env.development
